@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { message } from "antd";
 import { t } from "../i18n";
 import { validateJSON, ValidationError, JsonSchemaDialect, XmlSchemaDialect } from "../utils/schemaValidator";
+import { diagnoseJsonSyntax, diagnoseXmlSyntax, locateXmlPathRange } from "../utils/syntaxDiagnostics";
 import { xmlStringToJsObject, jsObjectToXmlString, extractXmlDeclaration } from "../utils/xmlConverter";
 import { logger } from "../utils/logger";
 import { parseTodoTxtContent } from "../utils/todoTxtParser";
@@ -385,7 +386,17 @@ const validateXml = async (
       };
     }
 
-    const errors = result as ValidationError[];
+    const rawErrors = result as ValidationError[];
+    const errors: ValidationError[] = rawErrors.map((err) => {
+      const loc = locateXmlPathRange(xml, err.path);
+      return {
+        ...err,
+        ...(loc || {}),
+        source: "schema" as const,
+        target: "document" as const,
+        severity: "error" as const
+      };
+    });
     return {
       isValid: errors.length === 0,
       errors
@@ -1028,9 +1039,7 @@ export const useFileStore = create<FileStore>((set, get) => ({
           set({
             jsonValue: null,
             hasSyntaxError: true,
-            validationErrors: [
-              { path: "JSON Syntax", message: `Ungültige JSON-Syntax: ${syntaxError}` }
-            ],
+            validationErrors: diagnoseJsonSyntax(str, syntaxError, "document"),
             isValid: false
           });
         } else if (!str.trim()) {
@@ -1045,11 +1054,9 @@ export const useFileStore = create<FileStore>((set, get) => ({
           let errors: ValidationError[] = [];
           if (isSchemaEnabled) {
             if (schemaError) {
-              errors = [
-                { path: "Schema Syntax", message: `Ungültige Schema-Syntax: ${schemaError}` }
-              ];
+              errors = diagnoseJsonSyntax(schemaString, schemaError, "schema");
             } else if (parsedSchema) {
-              errors = validateJSON(parsedJson, parsedSchema, get().jsonSchemaDialect);
+              errors = validateJSON(parsedJson, parsedSchema, get().jsonSchemaDialect, str);
             }
           }
 
@@ -1073,9 +1080,7 @@ export const useFileStore = create<FileStore>((set, get) => ({
 
         if (syntaxError) {
           set({
-            validationErrors: [
-              { path: "XML Syntax", message: `Ungültige XML-Syntax: ${syntaxError}` }
-            ],
+            validationErrors: diagnoseXmlSyntax(str, syntaxError, "document"),
             isValid: false,
             hasSyntaxError: true,
             jsonValue: null
@@ -1178,11 +1183,9 @@ export const useFileStore = create<FileStore>((set, get) => ({
         let errors: ValidationError[] = [];
         if (isSchemaEnabled) {
           if (schemaError) {
-            errors = [
-              { path: "Schema Syntax", message: `Ungültige Schema-Syntax: ${schemaError}` }
-            ];
+            errors = diagnoseJsonSyntax(str, schemaError, "schema");
           } else if (parsedSchema && jsonString.trim()) {
-            errors = validateJSON(jsonValue, parsedSchema, get().jsonSchemaDialect);
+            errors = validateJSON(jsonValue, parsedSchema, get().jsonSchemaDialect, jsonString);
           }
         }
 
@@ -1229,7 +1232,7 @@ export const useFileStore = create<FileStore>((set, get) => ({
 
       let errors: ValidationError[] = [];
       if (isSchemaEnabled && schemaValue) {
-        errors = validateJSON(newValue, schemaValue, get().jsonSchemaDialect);
+        errors = validateJSON(newValue, schemaValue, get().jsonSchemaDialect, formattedStr);
       }
 
       if (activeJsonTabId) {
@@ -1323,12 +1326,12 @@ export const useFileStore = create<FileStore>((set, get) => ({
 
         let errors: ValidationError[] = [];
         if (jsonSyntaxErr) {
-          errors = [{ path: "JSON Syntax", message: `Ungültige JSON-Syntax: ${jsonSyntaxErr}` }];
+          errors = diagnoseJsonSyntax(jsonString, jsonSyntaxErr, "document");
         } else if (isSchemaEnabled) {
           if (schemaSyntaxErr) {
-            errors = [{ path: "Schema Syntax", message: `Ungültige Schema-Syntax: ${schemaSyntaxErr}` }];
+            errors = diagnoseJsonSyntax(schemaString, schemaSyntaxErr, "schema");
           } else if (parsedSchema && jsonString.trim()) {
-            errors = validateJSON(parsedJson, parsedSchema, jsonSchemaDialect);
+            errors = validateJSON(parsedJson, parsedSchema, jsonSchemaDialect, jsonString);
           }
         }
 
@@ -1361,7 +1364,7 @@ export const useFileStore = create<FileStore>((set, get) => ({
         const { value: parsedXml, error: xmlSyntaxErr } = xmlStringToJsObject(jsonString);
         const { isSchemaEnabled, xmlSchemaDialect } = get();
         const result = xmlSyntaxErr
-          ? { isValid: false, errors: [{ path: "XML Syntax", message: `Ungültige XML-Syntax: ${xmlSyntaxErr}` }] }
+          ? { isValid: false, errors: diagnoseXmlSyntax(jsonString, xmlSyntaxErr, "document") }
           : await validateXml(jsonString, schemaString, isSchemaEnabled, xmlSchemaDialect);
 
         if (requestEpoch !== validationEpoch || get().activeJsonTabId !== requestTabId || get().mode !== "xml") {
@@ -1440,12 +1443,12 @@ export const useFileStore = create<FileStore>((set, get) => ({
 
         let errors: ValidationError[] = [];
         if (jsonSyntaxErr) {
-          errors = [{ path: "JSON Syntax", message: `Ungültige JSON-Syntax: ${jsonSyntaxErr}` }];
+          errors = diagnoseJsonSyntax(jsonString, jsonSyntaxErr, "document");
         } else if (isSchemaEnabled) {
           if (schemaSyntaxErr) {
-            errors = [{ path: "Schema Syntax", message: `Ungültige Schema-Syntax: ${schemaSyntaxErr}` }];
+            errors = diagnoseJsonSyntax(schemaString, schemaSyntaxErr, "schema");
           } else if (parsedSchema && jsonString.trim()) {
-            errors = validateJSON(parsedJson, parsedSchema, jsonSchemaDialect);
+            errors = validateJSON(parsedJson, parsedSchema, jsonSchemaDialect, jsonString);
           }
         }
 
@@ -1478,7 +1481,7 @@ export const useFileStore = create<FileStore>((set, get) => ({
         const { value: parsedXml, error: xmlSyntaxErr } = xmlStringToJsObject(jsonString);
         const { isSchemaEnabled, xmlSchemaDialect } = get();
         const result = xmlSyntaxErr
-          ? { isValid: false, errors: [{ path: "XML Syntax", message: `Ungültige XML-Syntax: ${xmlSyntaxErr}` }] }
+          ? { isValid: false, errors: diagnoseXmlSyntax(jsonString, xmlSyntaxErr, "document") }
           : await validateXml(jsonString, schemaString, isSchemaEnabled, xmlSchemaDialect);
 
         if (requestEpoch !== validationEpoch || get().activeJsonTabId !== requestTabId || get().mode !== "xml") {
@@ -1581,7 +1584,7 @@ export const useFileStore = create<FileStore>((set, get) => ({
           jsonValue: null,
           hasSyntaxError: true,
           schemaValue: parsedSchema,
-          validationErrors: [{ path: "JSON Syntax", message: `Ungültige JSON-Syntax: ${jsonSyntaxErr}` }],
+          validationErrors: diagnoseJsonSyntax(content, jsonSyntaxErr, "document"),
           isValid: false
         });
         return;
@@ -1590,9 +1593,9 @@ export const useFileStore = create<FileStore>((set, get) => ({
       let errors: ValidationError[] = [];
       if (isSchemaEnabled && content.trim()) {
         if (schemaSyntaxErr) {
-          errors = [{ path: "Schema Syntax", message: `Ungültige Schema-Syntax: ${schemaSyntaxErr}` }];
+          errors = diagnoseJsonSyntax(schemaString, schemaSyntaxErr, "schema");
         } else if (parsedSchema) {
-          errors = validateJSON(parsedJson, parsedSchema, jsonSchemaDialect);
+          errors = validateJSON(parsedJson, parsedSchema, jsonSchemaDialect, content);
         }
       }
 
@@ -1612,7 +1615,7 @@ export const useFileStore = create<FileStore>((set, get) => ({
           jsonValue: null,
           hasSyntaxError: true,
           schemaValue: schemaString,
-          validationErrors: [{ path: "XML Syntax", message: `Ungültige XML-Syntax: ${xmlSyntaxErr}` }],
+          validationErrors: diagnoseXmlSyntax(content, xmlSyntaxErr, "document"),
           isValid: false
         });
         return;

@@ -147,6 +147,25 @@ tr.markdown-line-active > th:first-child {
   height: 100% !important;
 }
 
+/* Monaco syntax/schema error line tint & dedicated glyph-margin dot (separate from orange/green change gutter) */
+.monaco-error-line-tint {
+  background-color: rgba(244, 63, 94, 0.11) !important;
+}
+.monaco-error-glyph {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+}
+.monaco-error-glyph::before {
+  content: "";
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background-color: #f43f5e;
+  box-shadow: 0 0 6px rgba(244, 63, 94, 0.75);
+}
+
 /* Docusaurus <details> and <summary> Accordion Card Styling */
 .docusaurus-details {
   border: 1px solid rgba(51, 65, 85, 0.6);

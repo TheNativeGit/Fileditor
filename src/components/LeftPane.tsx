@@ -54,7 +54,8 @@ import {
   getXmlSchemaDialectLabel,
   normalizeDraft04Schema,
   JsonSchemaDialect,
-  XmlSchemaDialect
+  XmlSchemaDialect,
+  ValidationError
 } from "../utils/schemaValidator";
 
 export const LeftPane: React.FC = () => {
@@ -121,7 +122,10 @@ export const LeftPane: React.FC = () => {
 
   useEffect(() => {
     showSchemaRef.current = showSchema;
-    if (!showSchema) setIsDraggingSchemaOver(false);
+    if (!showSchema) {
+      setIsDraggingSchemaOver(false);
+      schemaEditorRef.current = null;
+    }
   }, [showSchema]);
 
   useEffect(() => {
@@ -199,7 +203,9 @@ export const LeftPane: React.FC = () => {
     setLinkPopoverOpen(open);
   };
   const editorRef = useRef<any>(null);
+  const schemaEditorRef = useRef<any>(null);
   const monacoRef = useRef<any>(null);
+  const [editorReadyTick, setEditorReadyTick] = useState(0);
   const autoNumberRef = useRef<{ lineNumber: number; prefix: string } | null>(null);
   const isSyncingFromPreview = useRef(false);
   const selectionDebounceRef = useRef<any>(null);
@@ -595,7 +601,7 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
           ? normalizeDraft04Schema(schemaValue, true)
           : schemaValue;
       monaco.languages.json.jsonDefaults.setDiagnosticsOptions({
-        validate: true,
+        validate: false,
         enableSchemaRequest: false,
         schemaRequest: "ignore",
         schemas: isSchemaEnabled && monacoSchema && isMonacoDraftCompatible
@@ -609,7 +615,153 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
           : []
       });
     }
-  }, [schemaValue, isSchemaEnabled, mode, jsonSchemaDialect]);
+  }, [schemaValue, isSchemaEnabled, mode, jsonSchemaDialect, editorReadyTick]);
+
+  // Apply translated Monaco markers (red squiggles + overview ruler + hover tooltips)
+  // and subtle red row tint + glyph-margin indicator (strictly separate from orange/green change gutter)
+  useEffect(() => {
+    const applyToEditor = (editor: any, targetErrors: ValidationError[], active: boolean) => {
+      if (!editor || !monacoRef.current) return;
+      const monaco = monacoRef.current;
+      const model = editor.getModel();
+      if (!model || model.isDisposed?.()) return;
+
+      // Clear any leftover built-in JSON worker markers so we never show duplicate English tooltips
+      monaco.editor.setModelMarkers(model, "json", []);
+
+      if (!active || targetErrors.length === 0) {
+        monaco.editor.setModelMarkers(model, "fileditor-diagnostics", []);
+        const oldErrDecs = (editor as any)._errorDecorations || [];
+        (editor as any)._errorDecorations = editor.deltaDecorations(oldErrDecs, []);
+        return;
+      }
+
+      const lineCount = model.getLineCount();
+      const markers: any[] = [];
+      const lineErrorMessages: Record<number, string[]> = {};
+
+      for (const err of targetErrors) {
+        if (typeof err.line !== "number" || err.line < 1) continue;
+        const startLine = Math.max(1, Math.min(err.line, lineCount));
+        const maxStartCol = model.getLineMaxColumn(startLine);
+        const startCol = Math.max(1, Math.min(err.column ?? 1, maxStartCol));
+
+        const endLine = Math.max(startLine, Math.min(err.endLine ?? startLine, lineCount));
+        const maxEndCol = model.getLineMaxColumn(endLine);
+        let endCol = Math.max(1, Math.min(err.endColumn ?? startCol + 1, maxEndCol));
+        if (endLine === startLine && endCol <= startCol) {
+          endCol = Math.min(startCol + 1, maxEndCol);
+        }
+
+        const fullMessage = err.hint
+          ? `${err.message}\n${t("syntaxDiagnostics.hintPrefix")}: ${err.hint}`
+          : err.message;
+
+        markers.push({
+          severity:
+            err.severity === "warning"
+              ? monaco.MarkerSeverity.Warning
+              : monaco.MarkerSeverity.Error,
+          startLineNumber: startLine,
+          startColumn: startCol,
+          endLineNumber: endLine,
+          endColumn: endCol,
+          message: fullMessage,
+          source: err.path
+        });
+
+        if (!lineErrorMessages[startLine]) {
+          lineErrorMessages[startLine] = [];
+        }
+        lineErrorMessages[startLine].push(
+          `**[${err.path}]** ${err.message}${err.hint ? `\n\n*${t("syntaxDiagnostics.hintPrefix")}:* ${err.hint}` : ""}`
+        );
+      }
+
+      monaco.editor.setModelMarkers(model, "fileditor-diagnostics", markers);
+
+      const errorDecorations: any[] = [];
+      for (const [lineKey, msgs] of Object.entries(lineErrorMessages)) {
+        const lineNum = Number(lineKey);
+        errorDecorations.push({
+          range: new monaco.Range(lineNum, 1, lineNum, 1),
+          options: {
+            isWholeLine: true,
+            className: "monaco-error-line-tint",
+            glyphMarginClassName: "monaco-error-glyph",
+            glyphMarginHoverMessage: { value: msgs.join("\n\n---\n\n") }
+          }
+        });
+      }
+
+      const oldErrDecs = (editor as any)._errorDecorations || [];
+      (editor as any)._errorDecorations = editor.deltaDecorations(oldErrDecs, errorDecorations);
+    };
+
+    const isStructured = mode === "json" || mode === "xml";
+    const docErrors = validationErrors.filter((e) => e.target !== "schema");
+    const schemaErrors = validationErrors.filter((e) => e.target === "schema");
+
+    const runSync = () => {
+      applyToEditor(editorRef.current, docErrors, isStructured);
+      applyToEditor(schemaEditorRef.current, schemaErrors, isStructured && showSchema);
+    };
+
+    runSync();
+    const rafId = window.requestAnimationFrame(runSync);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [validationErrors, mode, activeJsonTabId, activeSchemaTabId, showSchema, jsonString, schemaString, currentLanguage, editorReadyTick, t]);
+
+  const jumpToValidationError = (err: ValidationError) => {
+    if (typeof err.line !== "number" || err.line < 1) return;
+
+    const focusEditorAtError = (targetEditor: any) => {
+      if (!targetEditor) return;
+      const model = targetEditor.getModel();
+      if (!model) return;
+      const lineCount = model.getLineCount();
+      const startLine = Math.max(1, Math.min(err.line!, lineCount));
+      const maxStartCol = model.getLineMaxColumn(startLine);
+      const startCol = Math.max(1, Math.min(err.column ?? 1, maxStartCol));
+      const endLine = Math.max(startLine, Math.min(err.endLine ?? startLine, lineCount));
+      const maxEndCol = model.getLineMaxColumn(endLine);
+      const endCol = Math.max(startCol, Math.min(err.endColumn ?? startCol, maxEndCol));
+
+      targetEditor.revealLineInCenter(startLine);
+      targetEditor.setPosition({ lineNumber: startLine, column: startCol });
+      if (endLine > startLine || endCol > startCol) {
+        targetEditor.setSelection({
+          startLineNumber: startLine,
+          startColumn: startCol,
+          endLineNumber: endLine,
+          endColumn: endCol
+        });
+      }
+      targetEditor.focus();
+    };
+
+    if (err.target === "schema") {
+      if (!showSchema) {
+        setShowSchema(true);
+        setTimeout(() => focusEditorAtError(schemaEditorRef.current), 120);
+      } else {
+        focusEditorAtError(schemaEditorRef.current);
+      }
+    } else {
+      focusEditorAtError(editorRef.current);
+    }
+  };
+
+  useEffect(() => {
+    const handleExternalJump = (e: Event) => {
+      const customEvent = e as CustomEvent<ValidationError>;
+      if (customEvent.detail) {
+        jumpToValidationError(customEvent.detail);
+      }
+    };
+    window.addEventListener("custom-jump-to-error", handleExternalJump);
+    return () => window.removeEventListener("custom-jump-to-error", handleExternalJump);
+  }, [showSchema]);
 
   // Listen to clicks in the preview pane and move cursor / selection in editor
   useEffect(() => {
@@ -714,6 +866,7 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
   const handleEditorDidMount = (editor: any, monaco: any) => {
     editorRef.current = editor;
     monacoRef.current = monaco;
+    setEditorReadyTick((n) => n + 1);
 
     editor.onDidFocusEditorWidget(() => {
       (window as any).__FILEDITOR_SCHEMA_FOCUSED__ = false;
@@ -1530,6 +1683,7 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
                   fontSize: 13,
                   fontFamily: "JetBrains Mono, monospace",
                   lineNumbers: mode === "txt" ? (txtLineNumbers ? "on" : "off") : "on",
+                  glyphMargin: mode === "json" || mode === "xml",
                   tabSize: 2,
                   automaticLayout: true,
                   wordWrap: mode === "txt" ? (txtWordWrap ? "on" : "off") : "on",
@@ -1812,6 +1966,8 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
                   value={schemaString}
                   onChange={(value) => setSchemaString(value || "")}
                   onMount={(schemaEditor) => {
+                    schemaEditorRef.current = schemaEditor;
+                    setEditorReadyTick((n) => n + 1);
                     schemaEditor.onDidFocusEditorWidget(() => {
                       (window as any).__FILEDITOR_SCHEMA_FOCUSED__ = true;
                     });
@@ -1839,6 +1995,7 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
                     fontSize: 13,
                     fontFamily: "JetBrains Mono, monospace",
                     lineNumbers: "on",
+                    glyphMargin: true,
                     tabSize: 2,
                     automaticLayout: true,
                     wordWrap: "on",
@@ -1891,20 +2048,55 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
         </div>
         
         {/* Error list */}
-        <div className="flex-1 overflow-y-auto px-4 py-2 font-mono text-xs space-y-1">
+        <div className="flex-1 overflow-y-auto px-3 py-1.5 font-mono text-xs space-y-1">
           {validationErrors.length === 0 ? (
-            <div className="text-slate-500 italic py-1">
+            <div className="text-slate-500 italic py-1 px-1">
               {mode === "json" 
                 ? t("leftPane.validJsonDoc")
                 : t("leftPane.validXmlDoc")}
             </div>
           ) : (
-            validationErrors.map((err, idx) => (
-              <div key={idx} className="flex items-start space-x-2 py-0.5 border-b border-slate-800/40 last:border-0">
-                <span className="text-rose-500 font-semibold shrink-0 select-none">[{err.path}]:</span>
-                <span className="text-slate-300">{err.message}</span>
-              </div>
-            ))
+            validationErrors.map((err, idx) => {
+              const hasLocation = typeof err.line === "number" && err.line > 0;
+              return (
+                <div
+                  key={idx}
+                  onClick={() => hasLocation && jumpToValidationError(err)}
+                  title={
+                    hasLocation
+                      ? t("syntaxDiagnostics.jumpToError", {
+                          line: err.line!,
+                          col: err.column ?? 1
+                        })
+                      : undefined
+                  }
+                  className={`flex flex-col gap-0.5 px-1.5 py-1 rounded border-b border-slate-800/40 last:border-0 transition-colors ${
+                    hasLocation ? "cursor-pointer hover:bg-rose-950/30" : ""
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    {hasLocation && (
+                      <span className="text-[10px] px-1.5 py-0.25 rounded bg-rose-950/70 border border-rose-800/50 text-rose-300 font-semibold shrink-0 select-none">
+                        {t("syntaxDiagnostics.lineShort", {
+                          line: err.line!,
+                          col: err.column ?? 1
+                        })}
+                      </span>
+                    )}
+                    <span className="text-rose-400 font-semibold shrink-0 select-none">[{err.path}]:</span>
+                    <span className="text-slate-200 leading-snug">{err.message}</span>
+                  </div>
+                  {err.hint && (
+                    <div className="text-[11px] text-amber-300/90 pl-1 flex items-start gap-1.5 leading-snug">
+                      <span className="text-amber-400 font-semibold shrink-0 select-none">
+                        {t("syntaxDiagnostics.hintPrefix")}:
+                      </span>
+                      <span>{err.hint}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })
           )}
         </div>
       </div>

@@ -4,6 +4,7 @@ import Ajv2020 from "ajv/dist/2020";
 import AjvJtd from "ajv/dist/jtd";
 import draft6MetaSchema from "ajv/dist/refs/json-schema-draft-06.json";
 import { t } from "../i18n";
+import { locateJsonPointerRange } from "./syntaxDiagnostics";
 
 export type JsonSchemaDialect =
   | "auto"
@@ -447,6 +448,14 @@ function translateError(error: ErrorObject): string {
 export interface ValidationError {
   path: string;
   message: string;
+  hint?: string;
+  line?: number;
+  column?: number;
+  endLine?: number;
+  endColumn?: number;
+  source?: "syntax" | "schema";
+  target?: "document" | "schema";
+  severity?: "error" | "warning";
 }
 
 /**
@@ -457,7 +466,8 @@ export interface ValidationError {
 export function validateJSON(
   jsonValue: any,
   schemaValue: any,
-  dialect: JsonSchemaDialect = "auto"
+  dialect: JsonSchemaDialect = "auto",
+  rawJsonText?: string
 ): ValidationError[] {
   if (!schemaValue || typeof schemaValue !== "object") {
     return [];
@@ -486,6 +496,7 @@ export function validateJSON(
     if (validate.errors) {
       return validate.errors.map((err) => {
         const params: any = err.params || {};
+        const instancePathForLocate = err.instancePath || "";
         let rawPath = err.instancePath;
         if (
           (err.keyword === "required" || err.keyword === "properties") &&
@@ -496,9 +507,17 @@ export function validateJSON(
             : `/${params.missingProperty}`;
         }
 
+        const loc = rawJsonText
+          ? locateJsonPointerRange(rawJsonText, rawPath || instancePathForLocate)
+          : null;
+
         return {
           path: formatJSONPath(rawPath),
           message: translateError(err),
+          ...(loc || {}),
+          source: "schema" as const,
+          target: "document" as const,
+          severity: "error" as const
         };
       });
     }
@@ -507,6 +526,9 @@ export function validateJSON(
       {
         path: `Schema (${effectiveDialect})`,
         message: t("schemaValidation.compileError", { message: error.message }),
+        source: "schema",
+        target: "schema",
+        severity: "error"
       },
     ];
   }

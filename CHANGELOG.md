@@ -3,6 +3,12 @@
 All notable changes to **Fileditor** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-11-27
+
+### Added
+- **Modern JSON & XML Syntax Diagnostics**: Introduced a local, deterministic JSON & XML diagnostic parser with localized error messages (`de`, `en`, `es`), exact line/column ranges, and contextual hints separating verified syntax facts from likely causes (e.g., missing comma on previous line, missing value + comma, trailing commas, unquoted keys, XML tag/case mismatches, unescaped `&`, duplicate/unquoted attributes).
+- **Monaco Error Markers & Click-to-Jump Navigation**: Added red squiggly underlines, overview ruler scroll indicators, hover tooltips, subtle red error-line tinting, and dedicated glyph-margin error dots (keeping the orange/green change gutter strictly separate) for both JSON and XML syntax and schema errors, plus clickable jump-to-error entries in the error footer and RightPane error card.
+
 ## [1.0.3] - 2026-11-26
 
 ### Fixed

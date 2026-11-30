@@ -9,7 +9,7 @@ import { AlertCircle } from "lucide-react";
 
 export const RightPane: React.FC = () => {
   const { t } = useTranslation();
-  const { mode, jsonValue, hasSyntaxError, viewMode, jsonString } = useFileStore();
+  const { mode, jsonValue, hasSyntaxError, viewMode, jsonString, validationErrors } = useFileStore();
 
   // When document is empty
   const isDocEmpty = !jsonString.trim();
@@ -48,9 +48,11 @@ export const RightPane: React.FC = () => {
   }
 
   if (hasInvalidDoc && mode !== "markdown") {
+    const primaryErr = validationErrors[0];
+    const hasLoc = primaryErr && typeof primaryErr.line === "number" && primaryErr.line > 0;
     return (
       <div className="w-full h-full flex flex-col items-center justify-center bg-hero-bg text-slate-400 p-8 select-none">
-        <div className="bg-hero-panel border border-rose-950/40 rounded-xl p-8 max-w-md text-center shadow-xl">
+        <div className="bg-hero-panel border border-rose-950/40 rounded-xl p-8 max-w-lg text-center shadow-xl">
           <div className="text-rose-500 mb-3 flex justify-center">
             <AlertCircle size={40} className="animate-bounce" />
           </div>
@@ -60,10 +62,51 @@ export const RightPane: React.FC = () => {
           <p className="text-xs text-slate-400 leading-relaxed mb-4">
             {t("rightPane.syntaxErrorDesc")}
           </p>
-          <div className="text-[10px] font-mono bg-rose-950/20 border border-rose-900/40 text-rose-300 p-2 rounded max-h-32 overflow-y-auto text-left">
-            {mode === "json"
-              ? t("rightPane.syntaxErrorJsonHint")
-              : t("rightPane.syntaxErrorXmlHint")}
+          <div
+            onClick={() => {
+              if (hasLoc) {
+                window.dispatchEvent(new CustomEvent("custom-jump-to-error", { detail: primaryErr }));
+              }
+            }}
+            title={
+              hasLoc
+                ? t("syntaxDiagnostics.jumpToError", {
+                    line: primaryErr.line!,
+                    col: primaryErr.column ?? 1
+                  })
+                : undefined
+            }
+            className={`text-[11px] font-mono bg-rose-950/20 border border-rose-900/40 text-rose-200 p-3 rounded max-h-44 overflow-y-auto text-left space-y-1.5 ${
+              hasLoc ? "cursor-pointer hover:bg-rose-950/35 hover:border-rose-700/60 transition-colors" : ""
+            }`}
+          >
+            {primaryErr ? (
+              <>
+                <div className="flex items-start gap-2">
+                  {hasLoc && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-950/80 border border-rose-800/60 text-rose-300 font-semibold shrink-0">
+                      {t("syntaxDiagnostics.lineCol", {
+                        line: primaryErr.line!,
+                        col: primaryErr.column ?? 1
+                      })}
+                    </span>
+                  )}
+                  <span className="leading-snug">{primaryErr.message}</span>
+                </div>
+                {primaryErr.hint && (
+                  <div className="text-amber-300/90 text-[11px] leading-snug pt-1 border-t border-rose-900/30">
+                    <span className="font-semibold text-amber-400">
+                      {t("syntaxDiagnostics.hintPrefix")}:{" "}
+                    </span>
+                    {primaryErr.hint}
+                  </div>
+                )}
+              </>
+            ) : mode === "json" ? (
+              t("rightPane.syntaxErrorJsonHint")
+            ) : (
+              t("rightPane.syntaxErrorXmlHint")
+            )}
           </div>
         </div>
       </div>
