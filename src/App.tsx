@@ -824,7 +824,7 @@ const App: React.FC = () => {
               {/* Linker Bereich: Monaco Editoren */}
               <section
                 style={isRightPaneFullscreen ? { display: "none" } : (isDesktop ? { width: `${splitWidth}%` } : {})}
-                className="w-full md:w-auto h-1/2 md:h-full flex flex-col min-w-[250px]"
+                className="w-full md:w-auto h-1/2 md:h-full flex flex-col min-w-[250px] overflow-hidden"
               >
                 <LeftPane />
               </section>
@@ -840,7 +840,7 @@ const App: React.FC = () => {
               {/* Rechter Bereich: Interaktive Live-Ansichten */}
               <section
                 style={isRightPaneFullscreen ? { width: "100%" } : (isDesktop ? { width: `${100 - splitWidth}%` } : {})}
-                className="w-full md:w-auto h-1/2 md:h-full flex flex-col min-w-[250px]"
+                className="w-full md:w-auto h-1/2 md:h-full flex flex-col min-w-[250px] overflow-hidden"
               >
                 <RightPane />
               </section>

@@ -3,6 +3,11 @@
 All notable changes to **Fileditor** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-06
+
+### Fixed
+- **Editor Word-Wrap & Text Clipping**: Triggered Monaco `remeasureFonts()` once bundled `JetBrains Mono` webfonts finish loading, enabled `wrappingStrategy: "advanced"` for accurate DOM-based line wrapping, added a `ResizeObserver` for split-pane/fullscreen layout updates, and prevented spurious horizontal scrollbars when word wrap is active.
+
 ## [1.1.0] - 2026-11-27
 
 ### Added

@@ -116,6 +116,7 @@ export const LeftPane: React.FC = () => {
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
   const [selectedEditorText, setSelectedEditorText] = useState("");
   const leftPaneRef = useRef<HTMLDivElement>(null);
+  const mainEditorContainerRef = useRef<HTMLDivElement>(null);
   const schemaPanelRef = useRef<HTMLDivElement>(null);
   const showSchemaRef = useRef(showSchema);
   const modeRef = useRef(mode);
@@ -862,11 +863,49 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
     configureMonacoMarkdown(monaco, theme);
   };
 
+  // Ensure Monaco re-layouts cleanly on container size changes (split drag, fullscreen toggle, mode switch)
+  useEffect(() => {
+    const container = mainEditorContainerRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+
+    let rafId: number | null = null;
+    const observer = new ResizeObserver(() => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        if (editorRef.current) {
+          editorRef.current.layout();
+        }
+        rafId = null;
+      });
+    });
+
+    observer.observe(container);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [activeJsonTabId]);
+
   // Initialisierung des Monaco-Editors mit Tastenkombinationen und Auto-Wrap
   const handleEditorDidMount = (editor: any, monaco: any) => {
     editorRef.current = editor;
     monacoRef.current = monaco;
     setEditorReadyTick((n) => n + 1);
+
+    // Re-measure fonts and layout once webfonts settle to prevent clipped wrapped lines
+    if (typeof document !== "undefined" && "fonts" in document) {
+      document.fonts.ready.then(() => {
+        try {
+          monaco.editor.remeasureFonts();
+          editor.layout();
+        } catch {}
+      });
+    }
+    requestAnimationFrame(() => {
+      try {
+        editor.layout();
+      } catch {}
+    });
 
     editor.onDidFocusEditorWidget(() => {
       (window as any).__FILEDITOR_SCHEMA_FOCUSED__ = false;
@@ -1463,13 +1502,13 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
   };
 
   return (
-    <div ref={leftPaneRef} className="w-full h-full flex flex-col bg-hero-bg select-none relative">
+    <div ref={leftPaneRef} className="w-full h-full flex flex-col bg-hero-bg select-none relative min-w-0 overflow-hidden">
       {/* Main Editor Panel */}
-      <div className="flex-1 flex flex-col min-h-[120px] border-b border-hero-border">
+      <div className="flex-1 flex flex-col min-h-[120px] min-w-0 border-b border-hero-border">
 
         {/* Editor Area or Startup Page */}
         {activeJsonTabId ? (
-          <div className="flex-1 min-h-0 relative flex flex-col">
+          <div className="flex-1 min-h-0 min-w-0 relative flex flex-col">
             {/* FORMATTING TOOLBAR FOR MARKDOWN */}
             {mode === "markdown" && (
               <div className="h-8 bg-[#141b27] border-b border-hero-border flex items-center px-2 space-x-0.5 shrink-0 select-none overflow-x-auto scrollbar-none">
@@ -1662,7 +1701,7 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
                 </ClickableTooltip>
               </div>
             )}
-            <div className="flex-1 min-h-0 relative">
+            <div ref={mainEditorContainerRef} className="flex-1 min-h-0 min-w-0 relative overflow-hidden">
               <Editor
                 height="100%"
                 path={
@@ -1681,12 +1720,16 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
                 options={{
                   minimap: { enabled: mode === "txt" ? txtMinimap : false },
                   fontSize: 13,
-                  fontFamily: "JetBrains Mono, monospace",
+                  fontFamily: "'JetBrains Mono', monospace",
                   lineNumbers: mode === "txt" ? (txtLineNumbers ? "on" : "off") : "on",
                   glyphMargin: mode === "json" || mode === "xml",
                   tabSize: 2,
                   automaticLayout: true,
                   wordWrap: mode === "txt" ? (txtWordWrap ? "on" : "off") : "on",
+                  wrappingStrategy: "advanced",
+                  scrollbar: {
+                    horizontal: mode === "txt" && !txtWordWrap ? "auto" : "hidden"
+                  },
                   renderWhitespace: mode === "txt" ? (txtShowWhitespace ? "all" : "none") : "none",
                   padding: { top: 8 },
                   mouseWheelZoom: true,
@@ -1993,12 +2036,14 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
                   options={{
                     minimap: { enabled: false },
                     fontSize: 13,
-                    fontFamily: "JetBrains Mono, monospace",
+                    fontFamily: "'JetBrains Mono', monospace",
                     lineNumbers: "on",
                     glyphMargin: true,
                     tabSize: 2,
                     automaticLayout: true,
                     wordWrap: "on",
+                    wrappingStrategy: "advanced",
+                    scrollbar: { horizontal: "hidden" },
                     padding: { top: 8 },
                     mouseWheelZoom: true
                   }}
