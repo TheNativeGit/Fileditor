@@ -1,9 +1,75 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Popover, Button, Input, Select, message } from "antd";
+import type { InputRef } from "antd";
 import { Link as LinkIcon, FolderOpen, Check } from "lucide-react";
 import { useFileStore } from "../store/useFileStore";
 import { useTranslation } from "../i18n";
 import { invokeTauriSafe } from "../utils/tauriBridge";
+
+export interface ClassifiedSelectedLinkText {
+  leadingWhitespace: string;
+  trailingWhitespace: string;
+  trimmed: string;
+  initialDisplayText: string;
+  initialTarget?: string;
+}
+
+/**
+ * Classifies selected text when opening the Link popover:
+ * - Preserves leading/trailing whitespace so replacing a selection (e.g. double-click) doesn't eat adjacent spaces.
+ * - Detects if the selection itself is a Web URL or explicit absolute file path and routes it to initialTarget;
+ *   otherwise treats it as the desired link display text.
+ */
+export const classifySelectedLinkText = (rawSelected: string): ClassifiedSelectedLinkText => {
+  const leadingWhitespace = rawSelected.match(/^\s*/)?.[0] || "";
+  const trailingWhitespace = rawSelected.match(/\s*$/)?.[0] || "";
+  const trimmed = rawSelected.trim();
+
+  if (!trimmed) {
+    return {
+      leadingWhitespace,
+      trailingWhitespace,
+      trimmed: "",
+      initialDisplayText: "",
+      initialTarget: undefined
+    };
+  }
+
+  const isWebUrl = /^https?:\/\/\S+$/i.test(trimmed);
+  const isAbsoluteFilePath =
+    /^[a-zA-Z]:[\\/]\S+/.test(trimmed) ||
+    /^\\\\[^\\]+\\\S+/.test(trimmed) ||
+    /^file:\/\/\S+$/i.test(trimmed);
+
+  if (isWebUrl) {
+    return {
+      leadingWhitespace,
+      trailingWhitespace,
+      trimmed,
+      initialDisplayText: "",
+      initialTarget: trimmed
+    };
+  }
+
+  if (isAbsoluteFilePath) {
+    const normalized = trimmed.replace(/^file:\/\/\/?/i, "").replace(/\\/g, "/");
+    return {
+      leadingWhitespace,
+      trailingWhitespace,
+      trimmed,
+      initialDisplayText: "",
+      initialTarget: normalized
+    };
+  }
+
+  return {
+    leadingWhitespace,
+    trailingWhitespace,
+    trimmed,
+    initialDisplayText: trimmed,
+    initialTarget: undefined
+  };
+};
 
 /**
  * Computes the default display label according to v0.12.0 rules:
@@ -57,50 +123,113 @@ export const LinkInsertPopover: React.FC<LinkInsertPopoverProps> = ({
   const [urlText, setUrlText] = useState("");
   const [selectedTabId, setSelectedTabId] = useState<string | null>(null);
   const [chosenExplorerPath, setChosenExplorerPath] = useState("");
+  const isDisplayTextAutoFilledRef = useRef(true);
+  const popoverContainerRef = useRef<HTMLDivElement>(null);
+  const urlInputRef = useRef<InputRef>(null);
+  const explorerInputRef = useRef<InputRef>(null);
 
-  React.useEffect(() => {
-    if (open) {
-      if (initialDisplayText !== undefined && initialDisplayText !== null) {
-        setDisplayText(initialDisplayText);
-      }
-      if (initialTarget) {
-        const isWeb = initialTarget.toLowerCase().startsWith("http://") || initialTarget.toLowerCase().startsWith("https://");
-        if (isWeb) {
-          setLinkType("url");
-          setUrlText(initialTarget);
-          if (!initialDisplayText) {
-            setDisplayText(computeDefaultLinkLabel(initialTarget, true));
-          }
+  const resetFields = () => {
+    setDisplayText("");
+    setUrlText("");
+    setSelectedTabId(null);
+    setChosenExplorerPath("");
+    isDisplayTextAutoFilledRef.current = true;
+  };
+
+  useEffect(() => {
+    if (!open) {
+      resetFields();
+      return;
+    }
+
+    const nextDisplay = initialDisplayText ?? "";
+    setUrlText("");
+    setSelectedTabId(null);
+    setChosenExplorerPath("");
+
+    if (initialTarget) {
+      const isWeb =
+        initialTarget.toLowerCase().startsWith("http://") ||
+        initialTarget.toLowerCase().startsWith("https://");
+      if (isWeb) {
+        setLinkType("url");
+        setUrlText(initialTarget);
+        if (nextDisplay) {
+          setDisplayText(nextDisplay);
+          isDisplayTextAutoFilledRef.current = false;
         } else {
-          setLinkType("explorer");
-          setChosenExplorerPath(initialTarget);
-          if (!initialDisplayText) {
-            setDisplayText(computeDefaultLinkLabel(initialTarget, false));
-          }
+          setDisplayText(computeDefaultLinkLabel(initialTarget, true));
+          isDisplayTextAutoFilledRef.current = true;
+        }
+      } else {
+        setLinkType("explorer");
+        setChosenExplorerPath(initialTarget);
+        if (nextDisplay) {
+          setDisplayText(nextDisplay);
+          isDisplayTextAutoFilledRef.current = false;
+        } else {
+          setDisplayText(computeDefaultLinkLabel(initialTarget, false));
+          isDisplayTextAutoFilledRef.current = true;
         }
       }
+    } else {
+      setDisplayText(nextDisplay);
+      isDisplayTextAutoFilledRef.current = !nextDisplay.trim();
     }
   }, [open, initialDisplayText, initialTarget]);
 
-  // Support pasting anywhere inside popover
+  useEffect(() => {
+    if (!open) return;
+    const timer = setTimeout(() => {
+      if (linkType === "url") {
+        urlInputRef.current?.focus();
+      } else if (linkType === "explorer") {
+        explorerInputRef.current?.focus();
+      } else {
+        popoverContainerRef.current?.focus();
+      }
+    }, 30);
+    return () => clearTimeout(timer);
+  }, [open, linkType]);
+
+  const maybeAutoFillDisplayText = (target: string, isUrl: boolean) => {
+    if (!target.trim()) {
+      if (isDisplayTextAutoFilledRef.current) {
+        setDisplayText("");
+      }
+      return;
+    }
+    if (!displayText.trim() || isDisplayTextAutoFilledRef.current) {
+      setDisplayText(computeDefaultLinkLabel(target, isUrl));
+      isDisplayTextAutoFilledRef.current = true;
+    }
+  };
+
+  // Support pasting anywhere inside popover without hijacking explicit Display Text edits
   const handleContainerPaste = (e: React.ClipboardEvent) => {
+    const targetEl = e.target as HTMLElement | null;
+    const fieldName = targetEl?.getAttribute("data-link-field");
+    if (fieldName === "display") return;
+
     const pasted = e.clipboardData.getData("text")?.trim();
     if (!pasted) return;
 
     const isWeb = pasted.toLowerCase().startsWith("http://") || pasted.toLowerCase().startsWith("https://");
+    const isFilePath = /[\\/]/.test(pasted) || /^[a-zA-Z]:/i.test(pasted);
+
     if (isWeb) {
+      if (fieldName === "url") return;
+      e.preventDefault();
       setLinkType("url");
       setUrlText(pasted);
-      if (!displayText.trim()) {
-        setDisplayText(computeDefaultLinkLabel(pasted, true));
-      }
-    } else if (/[\\/]/.test(pasted) || /^[a-zA-Z]:/i.test(pasted)) {
+      maybeAutoFillDisplayText(pasted, true);
+    } else if (isFilePath) {
+      if (fieldName === "explorer") return;
+      e.preventDefault();
       setLinkType("explorer");
       const normalized = pasted.replace(/\\/g, "/");
       setChosenExplorerPath(normalized);
-      if (!displayText.trim()) {
-        setDisplayText(computeDefaultLinkLabel(normalized, false));
-      }
+      maybeAutoFillDisplayText(normalized, false);
     }
   };
 
@@ -114,17 +243,15 @@ export const LinkInsertPopover: React.FC<LinkInsertPopoverProps> = ({
     if (selectedPath) {
       const normalized = selectedPath.replace(/\\/g, "/");
       setChosenExplorerPath(normalized);
-      if (!displayText.trim()) {
-        setDisplayText(computeDefaultLinkLabel(normalized, false));
-      }
+      maybeAutoFillDisplayText(normalized, false);
     }
   };
 
   const handleTabSelectChange = (tabId: string) => {
     setSelectedTabId(tabId);
     const tab = jsonTabs.find(t => t.id === tabId);
-    if (tab && !displayText.trim()) {
-      setDisplayText(computeDefaultLinkLabel(tab.path || tab.title, false));
+    if (tab) {
+      maybeAutoFillDisplayText(tab.path || tab.title, false);
     }
   };
 
@@ -134,6 +261,9 @@ export const LinkInsertPopover: React.FC<LinkInsertPopoverProps> = ({
 
     if (linkType === "url") {
       finalPath = urlText.trim();
+      if (finalPath && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(finalPath)) {
+        finalPath = `https://${finalPath}`;
+      }
       isWeb = true;
     } else if (linkType === "openTab") {
       const tab = jsonTabs.find(t => t.id === selectedTabId);
@@ -152,11 +282,7 @@ export const LinkInsertPopover: React.FC<LinkInsertPopoverProps> = ({
     const label = displayText.trim() || computeDefaultLinkLabel(finalPath, isWeb);
     onInsertLink(label, finalPath);
 
-    // Reset fields
-    setDisplayText("");
-    setUrlText("");
-    setSelectedTabId(null);
-    setChosenExplorerPath("");
+    resetFields();
     onOpenChange(false);
   };
 
@@ -167,7 +293,12 @@ export const LinkInsertPopover: React.FC<LinkInsertPopoverProps> = ({
   };
 
   const popoverContent = (
-    <div onPaste={handleContainerPaste} className="space-y-3 p-1 w-72 font-sans select-none text-xs">
+    <div
+      ref={popoverContainerRef}
+      tabIndex={-1}
+      onPaste={handleContainerPaste}
+      className="space-y-3 p-1 w-72 font-sans select-none text-xs outline-none"
+    >
       <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
         <span className="font-bold text-white flex items-center gap-1.5">
           <LinkIcon size={13} style={{ color: "var(--color-primary-accent)" }} /> {t("linkPopover.title")}
@@ -213,9 +344,14 @@ export const LinkInsertPopover: React.FC<LinkInsertPopoverProps> = ({
         <label className="text-[10px] text-slate-400 font-mono block mb-1">{t("linkPopover.displayLabel")}</label>
         <Input
           size="small"
+          data-link-field="display"
           placeholder={t("linkPopover.displayPlaceholder")}
           value={displayText}
-          onChange={(e) => setDisplayText(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value;
+            setDisplayText(val);
+            isDisplayTextAutoFilledRef.current = !val.trim();
+          }}
           onPressEnter={handleSubmit}
           className="bg-[#090d16] text-xs text-white border-slate-700"
         />
@@ -244,15 +380,15 @@ export const LinkInsertPopover: React.FC<LinkInsertPopoverProps> = ({
           <label className="text-[10px] text-slate-400 font-mono block">{t("linkPopover.explorerLabel")}</label>
           <div className="flex items-center space-x-1.5">
             <Input
+              ref={explorerInputRef}
               size="small"
+              data-link-field="explorer"
               placeholder={t("linkPopover.explorerPlaceholder")}
               value={chosenExplorerPath}
               onChange={(e) => {
                 const val = e.target.value;
                 setChosenExplorerPath(val);
-                if (!displayText.trim() && val) {
-                  setDisplayText(computeDefaultLinkLabel(val, false));
-                }
+                maybeAutoFillDisplayText(val, false);
               }}
               onPressEnter={handleSubmit}
               className="bg-[#090d16] text-xs font-mono border-slate-700 flex-1 truncate"
@@ -274,15 +410,15 @@ export const LinkInsertPopover: React.FC<LinkInsertPopoverProps> = ({
         <div>
           <label className="text-[10px] text-slate-400 font-mono block mb-1">{t("linkPopover.urlLabel")}</label>
           <Input
+            ref={urlInputRef}
             size="small"
+            data-link-field="url"
             placeholder={t("linkPopover.urlPlaceholder")}
             value={urlText}
             onChange={(e) => {
               const val = e.target.value;
               setUrlText(val);
-              if (!displayText.trim() && val) {
-                setDisplayText(computeDefaultLinkLabel(val, true));
-              }
+              maybeAutoFillDisplayText(val, true);
             }}
             onPressEnter={handleSubmit}
             className="bg-[#090d16] text-xs text-white border-slate-700"

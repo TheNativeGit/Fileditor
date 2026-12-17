@@ -41,7 +41,7 @@ import {
   Upload
 } from "lucide-react";
 import { formatXmlString, xmlStringToJsObject } from "../utils/xmlConverter";
-import { LinkInsertPopover } from "./LinkInsertPopover";
+import { LinkInsertPopover, classifySelectedLinkText } from "./LinkInsertPopover";
 import { configureMonacoMarkdown, updateMonacoAccentTheme } from "../utils/monacoMarkdownConfig";
 import { openArbitraryFile } from "../utils/fileLinkOpener";
 import { ClickableTooltip } from "./ClickableTooltip";
@@ -114,7 +114,23 @@ export const LeftPane: React.FC = () => {
   const { t, currentLanguage } = useTranslation();
   const [showJumpUp, setShowJumpUp] = useState(false);
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
-  const [selectedEditorText, setSelectedEditorText] = useState("");
+  const [selectedEditorLinkInit, setSelectedEditorLinkInit] = useState<{
+    initialDisplayText: string;
+    initialTarget?: string;
+    leadingWhitespace: string;
+    trailingWhitespace: string;
+  }>({
+    initialDisplayText: "",
+    initialTarget: undefined,
+    leadingWhitespace: "",
+    trailingWhitespace: ""
+  });
+  const pendingLinkRangeRef = useRef<{
+    startLineNumber: number;
+    startColumn: number;
+    endLineNumber: number;
+    endColumn: number;
+  } | null>(null);
   const leftPaneRef = useRef<HTMLDivElement>(null);
   const mainEditorContainerRef = useRef<HTMLDivElement>(null);
   const schemaPanelRef = useRef<HTMLDivElement>(null);
@@ -195,11 +211,40 @@ export const LeftPane: React.FC = () => {
       const editor = editorRef.current;
       const model = editor.getModel();
       const selection = editor.getSelection();
-      if (model && selection && !selection.isEmpty()) {
-        setSelectedEditorText(model.getValueInRange(selection));
+      if (model && selection) {
+        pendingLinkRangeRef.current = {
+          startLineNumber: selection.startLineNumber,
+          startColumn: selection.startColumn,
+          endLineNumber: selection.endLineNumber,
+          endColumn: selection.endColumn
+        };
+        if (!selection.isEmpty()) {
+          const classified = classifySelectedLinkText(model.getValueInRange(selection));
+          setSelectedEditorLinkInit({
+            initialDisplayText: classified.initialDisplayText,
+            initialTarget: classified.initialTarget,
+            leadingWhitespace: classified.leadingWhitespace,
+            trailingWhitespace: classified.trailingWhitespace
+          });
+        } else {
+          setSelectedEditorLinkInit({
+            initialDisplayText: "",
+            initialTarget: undefined,
+            leadingWhitespace: "",
+            trailingWhitespace: ""
+          });
+        }
       } else {
-        setSelectedEditorText("");
+        pendingLinkRangeRef.current = null;
+        setSelectedEditorLinkInit({
+          initialDisplayText: "",
+          initialTarget: undefined,
+          leadingWhitespace: "",
+          trailingWhitespace: ""
+        });
       }
+    } else if (!open) {
+      pendingLinkRangeRef.current = null;
     }
     setLinkPopoverOpen(open);
   };
@@ -1558,15 +1603,20 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
                 <LinkInsertPopover
                   open={linkPopoverOpen}
                   onOpenChange={handleOpenLinkPopover}
-                  initialDisplayText={selectedEditorText}
+                  initialDisplayText={selectedEditorLinkInit.initialDisplayText}
+                  initialTarget={selectedEditorLinkInit.initialTarget}
                   onInsertLink={(label, urlOrPath) => {
                     if (!editorRef.current || !monacoRef.current) return;
                     const editor = editorRef.current;
-                    const selection = editor.getSelection();
                     const model = editor.getModel();
+                    const savedRange = pendingLinkRangeRef.current;
+                    const selection = savedRange || editor.getSelection();
                     if (!model || !selection) return;
 
                     const linkSnippet = `[${label}](${urlOrPath})`;
+                    const leading = selectedEditorLinkInit.leadingWhitespace;
+                    const trailing = selectedEditorLinkInit.trailingWhitespace;
+                    const fullText = `${leading}${linkSnippet}${trailing}`;
                     const range = new monacoRef.current.Range(
                       selection.startLineNumber,
                       selection.startColumn,
@@ -1576,22 +1626,33 @@ function computeChangedLineIndices(referenceLines: string[], currentLines: strin
 
                     editor.executeEdits("markdown-insert-link", [{
                       range,
-                      text: linkSnippet,
+                      text: fullText,
                       forceMoveMarkers: true
                     }]);
 
+                    pendingLinkRangeRef.current = null;
                     editor.focus();
-                    const newCol = selection.startColumn + linkSnippet.length;
+                    const leadingLines = leading.split("\n");
+                    const caretLine = selection.startLineNumber + leadingLines.length - 1;
+                    const caretCol =
+                      leadingLines.length === 1
+                        ? selection.startColumn + leading.length + linkSnippet.length
+                        : leadingLines[leadingLines.length - 1].length + 1 + linkSnippet.length;
                     editor.setSelection(new monacoRef.current.Selection(
-                      selection.startLineNumber,
-                      newCol,
-                      selection.startLineNumber,
-                      newCol
+                      caretLine,
+                      caretCol,
+                      caretLine,
+                      caretCol
                     ));
                   }}
                 >
                   <Tooltip title={t("editor.insertLink")}>
-                    <Button type="text" size="small" icon={<Link2 size={13} />} className="text-slate-400 hover:text-white hover:bg-slate-800 flex items-center justify-center h-6 w-6 p-0" />
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<Link2 size={13} />}
+                      className="text-slate-400 hover:text-white hover:bg-slate-800 flex items-center justify-center h-6 w-6 p-0"
+                    />
                   </Tooltip>
                 </LinkInsertPopover>
                 <Tooltip title={t("editor.insertImage")}>

@@ -41,7 +41,7 @@ import { useToDoStore, ToDoTask, PRESET_TAG_COLORS, getEffectiveTaskTags } from 
 import { useFileStore, Tab } from "../store/useFileStore";
 import { resolveLinkToTabOrPath } from "../utils/todoLinkParser";
 import { openArbitraryFile } from "../utils/fileLinkOpener";
-import { LinkInsertPopover } from "./LinkInsertPopover";
+import { LinkInsertPopover, classifySelectedLinkText } from "./LinkInsertPopover";
 import { logger } from "../utils/logger";
 import { useTranslation } from "../i18n";
 import { invokeTauriSafe, isTauriEnv } from "../utils/tauriBridge";
@@ -363,7 +363,24 @@ export const ToDoEditor: React.FC = () => {
 
   // Link popover state
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
-  const [editingLink, setEditingLink] = useState<{ taskId: string; raw: string; label: string; targetPath: string } | null>(null);
+  const [editingLink, setEditingLink] = useState<{
+    taskId: string;
+    raw: string;
+    label: string;
+    targetPath: string;
+    startIndex?: number;
+    endIndex?: number;
+  } | null>(null);
+  const [pendingLinkSelection, setPendingLinkSelection] = useState<{
+    taskId: string;
+    start: number;
+    end: number;
+    leadingWhitespace: string;
+    trailingWhitespace: string;
+    initialDisplayText: string;
+    initialTarget?: string;
+  } | null>(null);
+  const lastTaskSelectionRef = useRef<{ taskId: string; start: number; end: number } | null>(null);
 
   // Autocomplete state (#hashtag & [[wikilink)
   const [autocompleteTaskId, setAutocompleteTaskId] = useState<string | null>(null);
@@ -963,28 +980,139 @@ export const ToDoEditor: React.FC = () => {
     applyFormatting({ [flag]: !current[flag] });
   };
 
+  const recordTaskSelection = (taskId: string, el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? start;
+    lastTaskSelectionRef.current = { taskId, start, end };
+  };
+
+  const captureActiveTaskLinkSelection = () => {
+    if (!activeTask) {
+      setPendingLinkSelection(null);
+      return;
+    }
+
+    const el = document.getElementById(`todo_input_${activeTask.id}`);
+    let start = activeTask.text.length;
+    let end = activeTask.text.length;
+
+    if (el instanceof HTMLTextAreaElement) {
+      start = el.selectionStart ?? activeTask.text.length;
+      end = el.selectionEnd ?? start;
+    } else if (lastTaskSelectionRef.current && lastTaskSelectionRef.current.taskId === activeTask.id) {
+      start = Math.min(lastTaskSelectionRef.current.start, activeTask.text.length);
+      end = Math.min(lastTaskSelectionRef.current.end, activeTask.text.length);
+    }
+
+    if (start > end) {
+      [start, end] = [end, start];
+    }
+
+    const rawSelected = activeTask.text.slice(start, end);
+    const classified = classifySelectedLinkText(rawSelected);
+
+    setPendingLinkSelection({
+      taskId: activeTask.id,
+      start,
+      end,
+      leadingWhitespace: classified.leadingWhitespace,
+      trailingWhitespace: classified.trailingWhitespace,
+      initialDisplayText: classified.initialDisplayText,
+      initialTarget: classified.initialTarget
+    });
+  };
+
+  const handleLinkPopoverOpenChange = (open: boolean) => {
+    if (open) {
+      setEditingLink(null);
+      captureActiveTaskLinkSelection();
+      setLinkPopoverOpen(true);
+    } else {
+      setLinkPopoverOpen(false);
+      setEditingLink(null);
+      setPendingLinkSelection(null);
+    }
+  };
+
   const handleInsertLink = (label: string, urlOrPath: string) => {
+    const markdownLink = `[${label}](${urlOrPath})`;
+
     if (editingLink) {
       const task = activeList?.tasks.find(t => t.id === editingLink.taskId) || activeTask;
       if (task) {
-        const markdownLink = `[${label}](${urlOrPath})`;
-        const updatedText = task.text.replace(editingLink.raw, markdownLink);
+        let updatedText: string;
+        if (
+          typeof editingLink.startIndex === "number" &&
+          typeof editingLink.endIndex === "number" &&
+          task.text.slice(editingLink.startIndex, editingLink.endIndex) === editingLink.raw
+        ) {
+          updatedText =
+            task.text.slice(0, editingLink.startIndex) +
+            markdownLink +
+            task.text.slice(editingLink.endIndex);
+        } else {
+          updatedText = task.text.replace(editingLink.raw, markdownLink);
+        }
         updateTask(task.id, { text: updatedText });
         message.success(t("todo.linkUpdated", { label }));
       }
       setEditingLink(null);
+      setPendingLinkSelection(null);
       return;
     }
 
-    if (!activeTask) {
+    const targetTask =
+      (pendingLinkSelection
+        ? activeList?.tasks.find(t => t.id === pendingLinkSelection.taskId)
+        : null) || activeTask;
+
+    if (!targetTask) {
       message.info(t("todo.selectRowFirst"));
+      setPendingLinkSelection(null);
       return;
     }
-    const markdownLink = `[${label}](${urlOrPath})`;
-    const updatedText = activeTask.text ? `${activeTask.text} ${markdownLink}` : markdownLink;
-    updateTask(activeTask.id, { text: updatedText });
+
+    let updatedText: string;
+    let nextCaretPos: number;
+
+    if (pendingLinkSelection && pendingLinkSelection.taskId === targetTask.id) {
+      const safeStart = Math.max(0, Math.min(pendingLinkSelection.start, targetTask.text.length));
+      const safeEnd = Math.max(safeStart, Math.min(pendingLinkSelection.end, targetTask.text.length));
+      const before = targetTask.text.slice(0, safeStart);
+      const after = targetTask.text.slice(safeEnd);
+
+      if (safeEnd > safeStart) {
+        const inserted = `${pendingLinkSelection.leadingWhitespace}${markdownLink}${pendingLinkSelection.trailingWhitespace}`;
+        updatedText = `${before}${inserted}${after}`;
+        nextCaretPos = safeStart + pendingLinkSelection.leadingWhitespace.length + markdownLink.length;
+      } else {
+        const needsLeadingSpace =
+          safeStart === targetTask.text.length &&
+          targetTask.text.length > 0 &&
+          !/\s$/.test(targetTask.text);
+        const inserted = needsLeadingSpace ? ` ${markdownLink}` : markdownLink;
+        updatedText = `${before}${inserted}${after}`;
+        nextCaretPos = safeStart + inserted.length;
+      }
+    } else {
+      const prefix = targetTask.text && !/\s$/.test(targetTask.text) ? " " : "";
+      updatedText = `${targetTask.text}${prefix}${markdownLink}`;
+      nextCaretPos = updatedText.length;
+    }
+
+    updateTask(targetTask.id, { text: updatedText });
+    setPendingLinkSelection(null);
     message.success(t("todo.linkInserted"));
-    restoreFocus(activeTask.id);
+    setTimeout(() => {
+      const el = document.getElementById(`todo_input_${targetTask.id}`);
+      if (el instanceof HTMLTextAreaElement) {
+        el.focus();
+        try {
+          el.setSelectionRange(nextCaretPos, nextCaretPos);
+        } catch {}
+      }
+    }, 20);
   };
 
   const handleOpenLinkTarget = async (
@@ -1101,7 +1229,7 @@ export const ToDoEditor: React.FC = () => {
     openTabs: Tab[],
     activeTabPath: string | null | undefined,
     onOpenLink: (link: { label: string; targetPath: string }) => void,
-    onEditLink: (link: { raw: string; label: string; targetPath: string }) => void
+    onEditLink: (link: { raw: string; label: string; targetPath: string; startIndex: number; endIndex: number }) => void
   ) => {
     if (!text) return <span className="text-slate-600 italic">{t("todo.emptyRow")}</span>;
 
@@ -1119,6 +1247,8 @@ export const ToDoEditor: React.FC = () => {
       const label = match[1];
       const targetPath = match[2];
       const raw = match[0];
+      const startIndex = match.index;
+      const endIndex = mdLinkRegex.lastIndex;
 
       const { isSupported } = resolveLinkToTabOrPath(targetPath, openTabs, activeTabPath);
 
@@ -1138,7 +1268,7 @@ export const ToDoEditor: React.FC = () => {
             if (e.ctrlKey || e.metaKey) {
               onOpenLink({ label, targetPath });
             } else {
-              onEditLink({ raw, label, targetPath });
+              onEditLink({ raw, label, targetPath, startIndex, endIndex });
             }
           }}
           style={
@@ -1339,13 +1469,10 @@ export const ToDoEditor: React.FC = () => {
           {/* Link / Dateiverlinkung einfügen Popover */}
           <LinkInsertPopover
             open={linkPopoverOpen}
-            onOpenChange={(op) => {
-              setLinkPopoverOpen(op);
-              if (!op) setEditingLink(null);
-            }}
+            onOpenChange={handleLinkPopoverOpenChange}
             onInsertLink={handleInsertLink}
-            initialDisplayText={editingLink?.label}
-            initialTarget={editingLink?.targetPath}
+            initialDisplayText={editingLink ? editingLink.label : (pendingLinkSelection?.initialDisplayText ?? "")}
+            initialTarget={editingLink ? editingLink.targetPath : pendingLinkSelection?.initialTarget}
           >
             <Tooltip title={t("editor.insertLink")}>
               <Button
@@ -1990,7 +2117,13 @@ export const ToDoEditor: React.FC = () => {
                         <Input.TextArea
                           id={`todo_input_${task.id}`}
                           value={task.text}
-                          onFocus={() => setActiveTaskId(task.id)}
+                          onFocus={(e) => {
+                            setActiveTaskId(task.id);
+                            recordTaskSelection(task.id, e.currentTarget);
+                          }}
+                          onSelect={(e) => recordTaskSelection(task.id, e.currentTarget)}
+                          onKeyUp={(e) => recordTaskSelection(task.id, e.currentTarget)}
+                          onMouseUp={(e) => recordTaskSelection(task.id, e.currentTarget)}
                           onChange={(e) => handleTaskTextChange(task.id, e.target.value)}
                           onKeyDown={(e) => handleTaskKeyDown(e, task)}
                           onPaste={(e) => handleTaskPaste(e, task.id)}
@@ -2086,7 +2219,15 @@ export const ToDoEditor: React.FC = () => {
                             activeTab?.path,
                             (link) => handleOpenLinkTarget(link, activeTab?.path),
                             (link) => {
-                              setEditingLink({ taskId: task.id, raw: link.raw, label: link.label, targetPath: link.targetPath });
+                              setPendingLinkSelection(null);
+                              setEditingLink({
+                                taskId: task.id,
+                                raw: link.raw,
+                                label: link.label,
+                                targetPath: link.targetPath,
+                                startIndex: link.startIndex,
+                                endIndex: link.endIndex
+                              });
                               setLinkPopoverOpen(true);
                             }
                           )}
